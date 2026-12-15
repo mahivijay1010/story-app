@@ -661,6 +661,7 @@ async def index():
 
     <script>
         let pollTimer = null;
+        let pollFailures = 0;
         let urlMode = 'single';
 
         function setUrlMode(mode) {
@@ -676,6 +677,23 @@ async def index():
         function onChaptersModeChange() {
             const isCustom = urlMode === 'single' && document.getElementById('chaptersInput').value === 'custom';
             document.getElementById('chapterRangeGroup').style.display = isCustom ? 'flex' : 'none';
+        }
+
+        async function readJsonOrThrow(resp) {
+            const text = await resp.text();
+            let data = null;
+            try {
+                data = JSON.parse(text);
+            } catch (parseErr) {
+                const snippet = text.trim().slice(0, 160).replace(/\\s+/g, ' ');
+                throw new Error(
+                    `HTTP ${resp.status} ${resp.statusText} - server returned non-JSON: ${snippet}`
+                );
+            }
+            if (!resp.ok) {
+                throw new Error(data.detail || `HTTP ${resp.status} ${resp.statusText}`);
+            }
+            return data;
         }
 
         async function startGeneration() {
@@ -738,13 +756,10 @@ async def index():
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload)
                 });
-                const data = await resp.json();
-
-                if (!resp.ok) {
-                    throw new Error(data.detail || 'Request failed');
-                }
+                const data = await readJsonOrThrow(resp);
 
                 if (pollTimer) clearInterval(pollTimer);
+                pollFailures = 0;
                 pollTimer = setInterval(checkStatus, 1500);
             } catch (err) {
                 alert("Failed to start generation: " + err);
@@ -756,7 +771,8 @@ async def index():
         async function checkStatus() {
             try {
                 const resp = await fetch('/api/status');
-                const data = await resp.json();
+                const data = await readJsonOrThrow(resp);
+                pollFailures = 0;
 
                 document.getElementById('statusMessage').innerText = data.message;
                 document.getElementById('progressPercent').innerText = data.progress + "%";
@@ -795,6 +811,14 @@ async def index():
                 }
             } catch (err) {
                 console.error("Status check failed", err);
+                pollFailures += 1;
+                if (pollFailures >= 5) {
+                    clearInterval(pollTimer);
+                    document.getElementById('generateBtn').disabled = false;
+                    document.getElementById('generateBtn').innerText = "⚡ Generate Story Video";
+                    document.getElementById('statusMessage').innerText =
+                        "Lost contact with the server: " + err.message;
+                }
             }
         }
     </script>
